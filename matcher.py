@@ -45,17 +45,41 @@ from places import (
 )
 
 
+def _build_driver_bst(drivers: list) -> DriverBST:
+    """Index drivers into a BST keyed by departure time (minutes)."""
+    bst = DriverBST()
+    for d in drivers:
+        bst.insert(parse_time_to_minutes(d["departure_time"]), d)
+    return bst
+
+
+def _update_matched_request(conn, request_id: str, match: dict, note: str) -> None:
+    """Persist matched driver metrics onto an existing ride_requests row."""
+    drv = match["driver"]
+    conn.execute("""
+        UPDATE ride_requests
+        SET status = 'Waiting', driver_id = ?, shared_km = ?, detour_km = ?,
+            detour_pct = ?, saved_km = ?, money_saved = ?, co2_saved = ?,
+            rider_cost_before = ?, rider_cost_after = ?, rider_profit = ?, note = ?
+        WHERE request_id = ?
+    """, (
+        drv["driver_id"], match["shared_km"], match["detour_km"],
+        match["detour_pct"], match["saved_km"], match["money_saved"],
+        match["co2_saved"], match["rider_cost_before"],
+        match["rider_cost_after"], match["rider_profit"], note, request_id,
+    ))
+
+
 def build_runtime_indexes(conn) -> dict:
     """Build BST, Hash Table, and per-driver Linked Lists from SQLite rows."""
     drivers = fetch_all_drivers(conn)
     requests = fetch_all_requests(conn)
 
-    bst = DriverBST()
+    bst = _build_driver_bst(drivers)
     hash_table = PlateHashTable(capacity=11)
     driver_stops = {}
 
     for d in drivers:
-        bst.insert(parse_time_to_minutes(d["departure_time"]), d)
         hash_table.insert(d["plate"], d)
         driver_stops[d["driver_id"]] = RideLinkedList()
 
@@ -171,9 +195,7 @@ def seed_demo_data(conn) -> None:
         ]
         settings = get_settings(conn)
         drivers = fetch_all_drivers(conn)
-        bst = DriverBST()
-        for d in drivers:
-            bst.insert(parse_time_to_minutes(d["departure_time"]), d)
+        bst = _build_driver_bst(drivers)
 
         for rid, name, seats, start, end, dep in demo_riders:
             slat, slon = get_place_coords(start)
@@ -281,9 +303,7 @@ def add_request(conn, rider_name: str, start_place: str, end_place: str,
 
     settings = get_settings(conn)
     drivers = fetch_all_drivers(conn)
-    bst = DriverBST()
-    for d in drivers:
-        bst.insert(parse_time_to_minutes(d["departure_time"]), d)
+    bst = _build_driver_bst(drivers)
 
     stub = {
         "request_id": rid,
@@ -408,29 +428,17 @@ def reject_request(conn, request_id: str) -> str:
 
         rejected_pairs = fetch_rejected_pairs(conn)
         drivers = fetch_all_drivers(conn)
-        bst = DriverBST()
-        for d in drivers:
-            bst.insert(parse_time_to_minutes(d["departure_time"]), d)
+        bst = _build_driver_bst(drivers)
 
         match, reason, _cnt = _find_best_driver_match(
             dict(row), bst, rejected_pairs, settings["max_detour_pct"], settings["max_time_diff"],
         )
         if match:
             drv = match["driver"]
-            conn.execute("""
-                UPDATE ride_requests
-                SET status = 'Waiting', driver_id = ?, shared_km = ?, detour_km = ?,
-                    detour_pct = ?, saved_km = ?, money_saved = ?, co2_saved = ?,
-                    rider_cost_before = ?, rider_cost_after = ?, rider_profit = ?, note = ?
-                WHERE request_id = ?
-            """, (
-                drv["driver_id"], match["shared_km"], match["detour_km"],
-                match["detour_pct"], match["saved_km"], match["money_saved"],
-                match["co2_saved"], match["rider_cost_before"],
-                match["rider_cost_after"], match["rider_profit"],
+            _update_matched_request(
+                conn, request_id, match,
                 f"Auto-reassigned to {drv['name']} ({drv['plate']}).",
-                request_id,
-            ))
+            )
             log_audit(conn, "AUTO_REASSIGN", request_id,
                       f"Reassigned {row['rider_name']} from {old_driver_id} to {drv['name']}.")
             return f"Rejected by {old_driver_id}; auto-reassigned to {drv['name']}!"
@@ -497,9 +505,7 @@ def update_rules_and_recheck(conn, max_detour_pct: int, max_time_diff: int) -> i
 
         drivers = fetch_all_drivers(conn)
         rejected_pairs = fetch_rejected_pairs(conn)
-        bst = DriverBST()
-        for d in drivers:
-            bst.insert(parse_time_to_minutes(d["departure_time"]), d)
+        bst = _build_driver_bst(drivers)
 
         while not q.is_empty():
             r_dict = q.dequeue()
@@ -508,20 +514,10 @@ def update_rules_and_recheck(conn, max_detour_pct: int, max_time_diff: int) -> i
             )
             if match:
                 drv = match["driver"]
-                conn.execute("""
-                    UPDATE ride_requests
-                    SET status = 'Waiting', driver_id = ?, shared_km = ?, detour_km = ?,
-                        detour_pct = ?, saved_km = ?, money_saved = ?, co2_saved = ?,
-                        rider_cost_before = ?, rider_cost_after = ?, rider_profit = ?, note = ?
-                    WHERE request_id = ?
-                """, (
-                    drv["driver_id"], match["shared_km"], match["detour_km"],
-                    match["detour_pct"], match["saved_km"], match["money_saved"],
-                    match["co2_saved"], match["rider_cost_before"],
-                    match["rider_cost_after"], match["rider_profit"],
+                _update_matched_request(
+                    conn, r_dict["request_id"], match,
                     f"Matched after rule update with {drv['name']}.",
-                    r_dict["request_id"],
-                ))
+                )
                 matched_count += 1
             else:
                 conn.execute(

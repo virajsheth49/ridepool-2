@@ -32,8 +32,8 @@ from matcher import (
     seed_demo_data,
     update_rules_and_recheck,
 )
-from models import RidePoolError
-from places import SORTED_PLACE_NAMES
+from models import RATE_PER_KM, RidePoolError
+from places import SORTED_PLACE_NAMES, get_place_coords, haversine_km
 from visuals import (
     build_distance_bar_chart,
     build_fare_bar_chart,
@@ -153,6 +153,7 @@ st.markdown("""
     <p>Simple Carpool &amp; Ride Sharing • Built with Python, Data Structures, SQLite DBMS, Matplotlib &amp; Streamlit</p>
 </div>
 """, unsafe_allow_html=True)
+st.caption("💡 Tip: Try searching plate **GJ-01-AB-1234** in the **Drivers & Lookup** tab to see instant driver lookup & ride history.")
 
 state = compute_dashboard_state(conn)
 kpis = state["kpis"]
@@ -239,31 +240,44 @@ with left_col:
     tab_rider, tab_driver = st.tabs(["🙋 I Need a Ride", "🚘 I Have a Car"])
 
     with tab_rider:
-        with st.form("form_rider", clear_on_submit=True):
-            r_name = st.text_input("Your Name", placeholder="e.g., Rahul")
-            fc1, fc2 = st.columns(2)
-            with fc1:
-                r_from = st.selectbox("From (Start Location)", SORTED_PLACE_NAMES,
-                                      index=SORTED_PLACE_NAMES.index("Navrangpura"))
-            with fc2:
-                r_to = st.selectbox("To (Destination)", SORTED_PLACE_NAMES,
-                                    index=SORTED_PLACE_NAMES.index("Science City"))
-            tc1, tc2 = st.columns(2)
-            with tc1:
-                r_time = st.time_input("Departure Time", value=dt_time(8, 45))
-            with tc2:
-                r_seats = st.number_input("Seats Needed", min_value=1, max_value=6, value=1, step=1)
-            if st.form_submit_button("Find Driver & Send Request", type="primary", width="stretch"):
-                try:
-                    res = add_request(conn, r_name, r_from, r_to, r_time.strftime("%H:%M"), int(r_seats))
-                    if res["status"] == "Waiting":
-                        notify(f"Request {res['request_id']} matched with {res['driver']} (waiting for reply)!", "success")
-                    else:
-                        notify(f"Request {res['request_id']} saved as No Match: {res['reason']}", "warning")
-                    st.rerun()
-                except RidePoolError as exc:
-                    notify(str(exc), "error")
-                    st.rerun()
+        r_name = st.text_input("Your Name", placeholder="e.g., Rahul", key="rider_name")
+        fc1, fc2 = st.columns(2)
+        with fc1:
+            r_from = st.selectbox("From (Start Location)", SORTED_PLACE_NAMES,
+                                  index=SORTED_PLACE_NAMES.index("Navrangpura"), key="rider_from")
+        with fc2:
+            r_to = st.selectbox("To (Destination)", SORTED_PLACE_NAMES,
+                                index=SORTED_PLACE_NAMES.index("Science City"), key="rider_to")
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            r_time = st.time_input("Departure Time", value=dt_time(8, 45), key="rider_time")
+        with tc2:
+            r_seats = st.number_input("Seats Needed", min_value=1, max_value=6, value=1, step=1, key="rider_seats")
+
+        # Live Estimated Fare Preview before submitting (uses the exact RATE_PER_KM from models.py)
+        if r_from != r_to:
+            est_km = haversine_km(*get_place_coords(r_from), *get_place_coords(r_to))
+            est_fare = round(est_km * RATE_PER_KM * int(r_seats))
+            est_shared = round(est_fare * 0.70)
+            st.caption(
+                f"Estimated solo distance: **{est_km:.1f} km**  •  "
+                f"Approx. solo fare: **₹{est_fare}** ({est_km:.1f} km × ₹{int(RATE_PER_KM)}/km × {int(r_seats)} seat{'s' if r_seats > 1 else ''})  •  "
+                f"Est. sharing: **~₹{est_shared}**"
+            )
+        else:
+            st.caption("Start location and destination must be different.")
+
+        if st.button("Find Driver & Send Request", type="primary", width="stretch", key="submit_rider"):
+            try:
+                res = add_request(conn, r_name, r_from, r_to, r_time.strftime("%H:%M"), int(r_seats))
+                if res["status"] == "Waiting":
+                    notify(f"Request {res['request_id']} matched with {res['driver']} (waiting for reply)!", "success")
+                else:
+                    notify(f"Request {res['request_id']} saved as No Match: {res['reason']}", "warning")
+                st.rerun()
+            except RidePoolError as exc:
+                notify(str(exc), "error")
+                st.rerun()
 
     with tab_driver:
         with st.form("form_driver", clear_on_submit=True):
