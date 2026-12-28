@@ -107,6 +107,13 @@ if "highlight_id" not in st.session_state:
     st.session_state.highlight_id = "None"
 if "last_flash" not in st.session_state:
     st.session_state.last_flash = None
+if "rider_form_ver" not in st.session_state:
+    st.session_state.rider_form_ver = 0
+if "driver_form_ver" not in st.session_state:
+    st.session_state.driver_form_ver = 0
+
+LOCATION_PLACEHOLDER = "Select location"
+LOCATION_OPTIONS = (LOCATION_PLACEHOLDER,) + SORTED_PLACE_NAMES
 
 conn = get_connection()
 
@@ -240,22 +247,24 @@ with left_col:
     tab_rider, tab_driver = st.tabs(["🙋 I Need a Ride", "🚘 I Have a Car"])
 
     with tab_rider:
-        r_name = st.text_input("Your Name", placeholder="e.g., Rahul", key="rider_name")
+        rv = st.session_state.rider_form_ver
+        r_name = st.text_input("Your Name", placeholder="e.g., Rahul", key=f"rider_name_{rv}")
         fc1, fc2 = st.columns(2)
         with fc1:
-            r_from = st.selectbox("From (Start Location)", SORTED_PLACE_NAMES,
-                                  index=SORTED_PLACE_NAMES.index("Navrangpura"), key="rider_from")
+            r_from = st.selectbox("From (Start Location)", LOCATION_OPTIONS,
+                                  index=0, key=f"rider_from_{rv}")
         with fc2:
-            r_to = st.selectbox("To (Destination)", SORTED_PLACE_NAMES,
-                                index=SORTED_PLACE_NAMES.index("Science City"), key="rider_to")
+            r_to = st.selectbox("To (Destination)", LOCATION_OPTIONS,
+                                index=0, key=f"rider_to_{rv}")
         tc1, tc2 = st.columns(2)
         with tc1:
-            r_time = st.time_input("Departure Time", value=dt_time(8, 45), key="rider_time")
+            r_time = st.time_input("Departure Time", value=dt_time(8, 45), key=f"rider_time_{rv}")
         with tc2:
-            r_seats = st.number_input("Seats Needed", min_value=1, max_value=6, value=1, step=1, key="rider_seats")
+            r_seats = st.number_input("Seats Needed", min_value=1, max_value=6, value=1, step=1,
+                                      key=f"rider_seats_{rv}")
 
-        # Live Estimated Fare Preview before submitting (uses the exact RATE_PER_KM from models.py)
-        if r_from != r_to:
+        # Live Estimated Fare Preview only when both locations are chosen and different
+        if r_from != LOCATION_PLACEHOLDER and r_to != LOCATION_PLACEHOLDER and r_from != r_to:
             est_km = haversine_km(*get_place_coords(r_from), *get_place_coords(r_to))
             est_fare = round(est_km * RATE_PER_KM * int(r_seats))
             est_shared = round(est_fare * 0.70)
@@ -264,50 +273,72 @@ with left_col:
                 f"Approx. solo fare: **₹{est_fare}** ({est_km:.1f} km × ₹{int(RATE_PER_KM)}/km × {int(r_seats)} seat{'s' if r_seats > 1 else ''})  •  "
                 f"Est. sharing: **~₹{est_shared}**"
             )
-        else:
+        elif r_from != LOCATION_PLACEHOLDER and r_to != LOCATION_PLACEHOLDER and r_from == r_to:
             st.caption("Start location and destination must be different.")
 
         if st.button("Find Driver & Send Request", type="primary", width="stretch", key="submit_rider"):
-            try:
-                res = add_request(conn, r_name, r_from, r_to, r_time.strftime("%H:%M"), int(r_seats))
-                if res["status"] == "Waiting":
-                    notify(f"Request {res['request_id']} matched with {res['driver']} (waiting for reply)!", "success")
-                else:
-                    notify(f"Request {res['request_id']} saved as No Match: {res['reason']}", "warning")
-                st.rerun()
-            except RidePoolError as exc:
-                notify(str(exc), "error")
-                st.rerun()
-
-    with tab_driver:
-        with st.form("form_driver", clear_on_submit=True):
-            d_name = st.text_input("Driver Name", placeholder="e.g., Karan Mehta")
-            cc1, cc2 = st.columns(2)
-            with cc1:
-                d_car = st.text_input("Car Name", placeholder="e.g., Swift Dzire, Hyundai i20")
-            with cc2:
-                d_plate = st.text_input("Number Plate", placeholder="e.g., GJ-01-XY-4321")
-            dc1, dc2 = st.columns(2)
-            with dc1:
-                d_from = st.selectbox("From (Start Location)", SORTED_PLACE_NAMES,
-                                      index=SORTED_PLACE_NAMES.index("Maninagar"), key="drv_from")
-            with dc2:
-                d_to = st.selectbox("To (Destination)", SORTED_PLACE_NAMES,
-                                    index=SORTED_PLACE_NAMES.index("SG Highway"), key="drv_to")
-            dt1, dt2 = st.columns(2)
-            with dt1:
-                d_time = st.time_input("Departure Time", value=dt_time(8, 45), key="drv_time")
-            with dt2:
-                d_seats = st.number_input("Empty Seats in Car", min_value=1, max_value=6, value=2, step=1)
-            if st.form_submit_button("Publish My Ride", type="primary", width="stretch"):
+            if not r_name.strip():
+                st.warning("⚠️ Please enter your name before finding a driver.")
+            elif r_from == LOCATION_PLACEHOLDER or r_to == LOCATION_PLACEHOLDER:
+                st.warning("⚠️ Please select both a start location and a destination.")
+            elif r_from == r_to:
+                st.warning("⚠️ Start location and destination must be different.")
+            else:
                 try:
-                    drv = add_driver(conn, d_name, d_car, d_plate, d_from, d_to,
-                                     d_time.strftime("%H:%M"), int(d_seats))
-                    notify(f"Published {drv.driver_id}: {drv.name} — {drv.car_name} ({drv.plate})!", "success")
+                    res = add_request(conn, r_name.strip(), r_from, r_to,
+                                      r_time.strftime("%H:%M"), int(r_seats))
+                    if res["status"] == "Waiting":
+                        notify(f"Request {res['request_id']} matched with {res['driver']} (waiting for reply)!", "success")
+                    else:
+                        notify(f"Request {res['request_id']} saved as No Match: {res['reason']}", "warning")
+                    # Bump widget key version so all fields reset cleanly on rerun
+                    st.session_state.rider_form_ver += 1
                     st.rerun()
                 except RidePoolError as exc:
-                    notify(str(exc), "error")
+                    st.error(str(exc))
+
+    with tab_driver:
+        dv = st.session_state.driver_form_ver
+        with st.form(f"form_driver_{dv}", clear_on_submit=False):
+            d_name = st.text_input("Driver Name", placeholder="e.g., Karan Mehta", key=f"drv_name_{dv}")
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                d_car = st.text_input("Car Name", placeholder="e.g., Swift Dzire, Hyundai i20", key=f"drv_car_{dv}")
+            with cc2:
+                d_plate = st.text_input("Number Plate", placeholder="e.g., GJ-01-XY-4321", key=f"drv_plate_{dv}")
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                d_from = st.selectbox("From (Start Location)", LOCATION_OPTIONS,
+                                      index=0, key=f"drv_from_{dv}")
+            with dc2:
+                d_to = st.selectbox("To (Destination)", LOCATION_OPTIONS,
+                                    index=0, key=f"drv_to_{dv}")
+            dt1, dt2 = st.columns(2)
+            with dt1:
+                d_time = st.time_input("Departure Time", value=dt_time(8, 45), key=f"drv_time_{dv}")
+            with dt2:
+                d_seats = st.number_input("Empty Seats in Car", min_value=1, max_value=6, value=2, step=1,
+                                          key=f"drv_seats_{dv}")
+            submitted_driver = st.form_submit_button("Publish My Ride", type="primary", width="stretch")
+
+        if submitted_driver:
+            if not d_name.strip():
+                st.warning("⚠️ Please enter the driver name before publishing a ride.")
+            elif not d_plate.strip():
+                st.warning("⚠️ Please enter the car number plate.")
+            elif d_from == LOCATION_PLACEHOLDER or d_to == LOCATION_PLACEHOLDER:
+                st.warning("⚠️ Please select both a start location and a destination.")
+            elif d_from == d_to:
+                st.warning("⚠️ Start location and destination must be different.")
+            else:
+                try:
+                    drv = add_driver(conn, d_name.strip(), d_car, d_plate, d_from, d_to,
+                                     d_time.strftime("%H:%M"), int(d_seats))
+                    notify(f"Published {drv.driver_id}: {drv.name} — {drv.car_name} ({drv.plate})!", "success")
+                    st.session_state.driver_form_ver += 1
                     st.rerun()
+                except RidePoolError as exc:
+                    st.error(str(exc))
 
     # Matching Rules + safeguarded Clear All inside expander
     with st.expander(f"⚙ Matching Rules (Max {settings['max_detour_pct']}% detour • ±{settings['max_time_diff']} min)"):
